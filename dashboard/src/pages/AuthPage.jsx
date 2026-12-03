@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Shield, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
+import { Shield, AlertCircle, CheckCircle2, Sparkles, Sun, Moon } from 'lucide-react';
 
-export const AuthPage = ({ onSuccess }) => {
+export const AuthPage = ({ onSuccess, onLaunchDemo }) => {
   const {
     user,
     signIn,
@@ -12,6 +13,7 @@ export const AuthPage = ({ onSuccess }) => {
     isConfigured,
     configError,
   } = useAuth();
+  const { theme, toggleTheme } = useTheme();
 
   const [tab, setTab] = useState('signin');
   const [email, setEmail] = useState('');
@@ -42,34 +44,24 @@ export const AuthPage = ({ onSuccess }) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
-
     if (!validate()) return;
     setSubmitting(true);
 
     if (tab === 'signin') {
       const res = await signIn(email, password);
       setSubmitting(false);
-      if (!res.success) {
-        setError(res.error || 'Sign-in failed.');
-      } else if (onSuccess) {
-        onSuccess();
-      }
+      if (!res.success) setError(res.error || 'Sign-in failed.');
+      else if (onSuccess) onSuccess();
     } else if (tab === 'signup') {
       const res = await signUp(email, password);
       setSubmitting(false);
-      if (!res.success) {
-        setError(res.error || 'Sign-up failed.');
-      } else {
-        setNotice('Account created! Check your inbox to verify your email.');
-      }
+      if (!res.success) setError(res.error || 'Sign-up failed.');
+      else setNotice('Account created! Check your inbox to verify your email.');
     } else if (tab === 'forgot') {
       const res = await sendReset(email);
       setSubmitting(false);
-      if (!res.success) {
-        setError(res.error || 'Password reset failed.');
-      } else {
-        setNotice('If there is an account with that email, a password reset link has been sent.');
-      }
+      if (!res.success) setError(res.error || 'Password reset failed.');
+      else setNotice('If there is an account with that email, a password reset link has been sent.');
     }
   };
 
@@ -79,34 +71,56 @@ export const AuthPage = ({ onSuccess }) => {
     setSubmitting(true);
     const res = await signInWithGoogle();
     setSubmitting(false);
-    if (!res.success) {
-      setError(res.error || 'Google sign-in failed.');
-    } else if (onSuccess) {
-      onSuccess();
-    }
+    if (!res.success) setError(res.error || 'Google sign-in failed.');
+    else if (onSuccess) onSuccess();
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 px-6 py-12 text-slate-100 selection:bg-indigo-900 selection:text-indigo-200">
+    <div
+      className="relative flex min-h-screen flex-col items-center justify-center px-6 py-12 transition-colors"
+      style={{ backgroundColor: 'var(--bg)', color: 'var(--ink)' }}
+    >
+      <button
+        onClick={toggleTheme}
+        aria-label="Toggle color theme"
+        className="absolute top-5 right-5 p-2.5 rounded-full border hover:bg-black/5 dark:hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6938EF]"
+        style={{ borderColor: 'var(--border-strong)', color: 'var(--ink)' }}
+      >
+        {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      </button>
+
       <div className="w-full max-w-[420px]">
         {/* Brand Header */}
-        <div className="mb-8 flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 mb-3 shadow-lg shadow-indigo-950/50">
+        <div className="mb-7 flex flex-col items-center text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#6938EF]/15 dark:bg-[#7C5CF5]/20 text-[#6938EF] dark:text-[#7C5CF5] mb-3 shadow-sm">
             <Shield className="h-6 w-6 stroke-[2.2]" />
           </div>
-          <h1 className="text-xl font-bold tracking-tight text-white">AgentGuard Owner Sign In</h1>
-          <p className="mt-1 text-xs text-slate-400">Execution governance & tenant key administration</p>
+          <h1 className="text-xl font-bold tracking-tight">AgentGuard AI</h1>
+          <p className="mt-1 text-xs" style={{ color: 'var(--muted)' }}>
+            Execution governance, inference control plane &amp; tenant keys
+          </p>
         </div>
 
-        {/* Missing Config Alert */}
+        {/* Zero-Friction Judge Demo CTA */}
+        {onLaunchDemo && (
+          <button
+            type="button"
+            onClick={onLaunchDemo}
+            className="mb-5 flex w-full items-center justify-center gap-2 rounded-full border px-4 py-2.5 text-xs font-semibold transition-all hover:-translate-y-0.5 bg-[#F3EFFE] dark:bg-[#7C5CF5]/15 text-[#6938EF] dark:text-[#C4B5FD] border-[#6938EF]/25 dark:border-[#7C5CF5]/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6938EF]"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Launch Interactive Demo (No Setup)</span>
+          </button>
+        )}
+
         {!isConfigured && (
-          <div className="mb-6 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-300">
+          <div className="mb-5 rounded-2xl border border-[#8A4B00]/25 bg-[#FFF6E8] dark:bg-[#2B2110] p-4 text-xs leading-relaxed text-[#8A4B00] dark:text-[#FBBF24]">
             <div className="flex items-start gap-2.5">
-              <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-400" />
+              <AlertCircle size={16} className="shrink-0 mt-0.5" />
               <div>
-                <p className="font-semibold text-amber-200">Firebase configuration required</p>
-                <p className="mt-1 text-slate-400">
-                  {configError || 'Please set VITE_FIREBASE_* in your environment.'}
+                <p className="font-semibold">Firebase configuration required for owner sign-in</p>
+                <p className="mt-1 opacity-85">
+                  {configError || 'Use "Launch Interactive Demo (No Setup)" above to explore the dashboard immediately.'}
                 </p>
               </div>
             </div>
@@ -114,48 +128,50 @@ export const AuthPage = ({ onSuccess }) => {
         )}
 
         {notice && (
-          <div className="mb-5 flex items-start gap-3 rounded-2xl bg-emerald-950/60 border border-emerald-500/30 p-4 text-xs text-emerald-300">
-            <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-400" />
+          <div className="mb-5 flex items-start gap-3 rounded-2xl border border-[#1E7B34]/25 bg-[#E9F7EE] dark:bg-[#10261A] p-4 text-xs text-[#1E7B34] dark:text-[#4ADE80]">
+            <CheckCircle2 size={16} className="shrink-0 mt-0.5" />
             <span>{notice}</span>
           </div>
         )}
 
         {error && (
-          <div className="mb-5 flex items-start gap-3 rounded-2xl bg-rose-950/60 border border-rose-500/30 p-4 text-xs text-rose-300">
-            <AlertCircle size={16} className="shrink-0 mt-0.5 text-rose-400" />
+          <div className="mb-5 flex items-start gap-3 rounded-2xl border border-[#C4001A]/25 bg-[#FFECEE] dark:bg-[#2E1416] p-4 text-xs text-[#C4001A] dark:text-[#FF6B6B]">
+            <AlertCircle size={16} className="shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="rounded-[28px] bg-slate-900 p-8 shadow-2xl border border-slate-800">
+        <div
+          className="rounded-[24px] p-7 border"
+          style={{
+            backgroundColor: 'var(--card)',
+            borderColor: 'var(--border)',
+            boxShadow: 'var(--shadow-card)',
+          }}
+        >
           {tab !== 'forgot' && (
-            <div className="mb-6 flex rounded-full bg-slate-950 p-1 border border-slate-800">
+            <div
+              className="mb-6 flex rounded-full p-1 border"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
               <button
                 type="button"
-                onClick={() => {
-                  setTab('signin');
-                  setError(null);
-                  setNotice(null);
-                }}
-                className={`flex-1 rounded-full py-2 text-xs font-semibold transition-all ${
+                onClick={() => { setTab('signin'); setError(null); setNotice(null); }}
+                className={`flex-1 rounded-full py-2 text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6938EF] ${
                   tab === 'signin'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-[#6938EF] dark:bg-[#7C5CF5] text-white shadow-sm'
+                    : 'opacity-70 hover:opacity-100'
                 }`}
               >
                 Sign in
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setTab('signup');
-                  setError(null);
-                  setNotice(null);
-                }}
-                className={`flex-1 rounded-full py-2 text-xs font-semibold transition-all ${
+                onClick={() => { setTab('signup'); setError(null); setNotice(null); }}
+                className={`flex-1 rounded-full py-2 text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6938EF] ${
                   tab === 'signup'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-[#6938EF] dark:bg-[#7C5CF5] text-white shadow-sm'
+                    : 'opacity-70 hover:opacity-100'
                 }`}
               >
                 Create account
@@ -165,8 +181,8 @@ export const AuthPage = ({ onSuccess }) => {
 
           {tab === 'forgot' && (
             <div className="mb-6">
-              <h2 className="text-base font-bold text-white">Reset password</h2>
-              <p className="mt-1 text-xs text-slate-400">
+              <h2 className="text-base font-bold">Reset password</h2>
+              <p className="mt-1 text-xs" style={{ color: 'var(--muted)' }}>
                 Enter your email address to receive password reset instructions.
               </p>
             </div>
@@ -178,41 +194,30 @@ export const AuthPage = ({ onSuccess }) => {
                 type="button"
                 onClick={handleGoogleSubmit}
                 disabled={submitting}
-                className="flex h-11 w-full items-center justify-center gap-3 rounded-xl border border-slate-700 bg-slate-800/80 text-xs font-medium text-slate-200 transition-all hover:bg-slate-800 disabled:opacity-50"
+                className="flex h-11 w-full items-center justify-center gap-3 rounded-xl border text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6938EF]"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-strong)' }}
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                  />
+                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
                 </svg>
                 Continue with Google
               </button>
 
-              <div className="relative my-5 text-center text-[11px] text-slate-500">
+              <div className="relative my-5 text-center text-[11px]" style={{ color: 'var(--muted)' }}>
                 <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-800" />
+                  <div className="w-full border-t" style={{ borderColor: 'var(--border)' }} />
                 </div>
-                <span className="relative bg-slate-900 px-3">or with email</span>
+                <span className="relative px-3" style={{ backgroundColor: 'var(--card)' }}>or with email</span>
               </div>
             </>
           )}
 
           <form onSubmit={handleEmailSubmit} className="space-y-4">
             <div>
-              <label htmlFor="dash-auth-email" className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+              <label htmlFor="dash-auth-email" className="block text-[11px] font-semibold uppercase tracking-wider mb-1" style={{ color: 'var(--muted)' }}>
                 Email
               </label>
               <input
@@ -222,25 +227,22 @@ export const AuthPage = ({ onSuccess }) => {
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="owner@company.com"
                 required
-                className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-white outline-none transition-colors focus:border-indigo-500"
+                className="h-10 w-full rounded-xl border px-3 text-xs outline-none transition-colors focus:border-[#6938EF] focus-visible:ring-2 focus-visible:ring-[#6938EF]"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-strong)', color: 'var(--ink)' }}
               />
             </div>
 
             {tab !== 'forgot' && (
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="dash-auth-pass" className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                  <label htmlFor="dash-auth-pass" className="block text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
                     Password
                   </label>
                   {tab === 'signin' && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setTab('forgot');
-                        setError(null);
-                        setNotice(null);
-                      }}
-                      className="text-[11px] text-indigo-400 hover:underline"
+                      onClick={() => { setTab('forgot'); setError(null); setNotice(null); }}
+                      className="text-[11px] text-[#6938EF] dark:text-[#7C5CF5] hover:underline"
                     >
                       Forgot password?
                     </button>
@@ -253,7 +255,8 @@ export const AuthPage = ({ onSuccess }) => {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
                   required
-                  className="h-10 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-white outline-none transition-colors focus:border-indigo-500"
+                  className="h-10 w-full rounded-xl border px-3 text-xs outline-none transition-colors focus:border-[#6938EF] focus-visible:ring-2 focus-visible:ring-[#6938EF]"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-strong)', color: 'var(--ink)' }}
                 />
               </div>
             )}
@@ -261,7 +264,7 @@ export const AuthPage = ({ onSuccess }) => {
             <button
               type="submit"
               disabled={submitting}
-              className="mt-2 flex h-10 w-full items-center justify-center rounded-xl bg-indigo-600 text-xs font-semibold text-white transition-all hover:bg-indigo-500 disabled:opacity-50"
+              className="mt-2 flex h-10 w-full items-center justify-center rounded-full bg-[#6938EF] hover:bg-[#5728D8] dark:bg-[#7C5CF5] dark:hover:bg-[#6938EF] text-xs font-semibold text-white transition-all disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6938EF]"
             >
               {submitting
                 ? 'Processing...'
@@ -275,12 +278,9 @@ export const AuthPage = ({ onSuccess }) => {
             {tab === 'forgot' && (
               <button
                 type="button"
-                onClick={() => {
-                  setTab('signin');
-                  setError(null);
-                  setNotice(null);
-                }}
-                className="w-full text-center text-xs text-slate-400 hover:text-white pt-1"
+                onClick={() => { setTab('signin'); setError(null); setNotice(null); }}
+                className="w-full text-center text-xs pt-1 hover:underline"
+                style={{ color: 'var(--muted)' }}
               >
                 Back to sign in
               </button>
@@ -293,4 +293,3 @@ export const AuthPage = ({ onSuccess }) => {
 };
 
 export default AuthPage;
-

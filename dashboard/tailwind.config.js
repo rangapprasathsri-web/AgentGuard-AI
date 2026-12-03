@@ -7,21 +7,30 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+      },
       colors: {
         brand: {
-          50: '#f0fdf4',
-          500: '#22c55e',
-          600: '#16a34a',
-          900: '#14532d',
+          DEFAULT: '#6938EF',
+          hover: '#5728D8',
+          dark: '#7C5CF5',
+          soft: '#F3EFFE',
         },
-        guard: {
-          bg: '#0B0F19',
-          card: '#111827',
-          border: '#1F2937',
-          hover: '#1E293B',
-        }
-      }
+        status: {
+          ok: '#1E7B34',
+          okSoft: '#E9F7EE',
+          okDot: '#34C759',
+          warn: '#8A4B00',
+          warnSoft: '#FFF6E8',
+          warnDot: '#FF9F0A',
+          bad: '#C4001A',
+          badSoft: '#FFECEE',
+          badDot: '#FF3B30',
+        },
+      },
     },
   },
   plugins: [],
-}
+};

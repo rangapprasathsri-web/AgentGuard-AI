@@ -2,19 +2,62 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  color-scheme: dark;
+:root,
+html[data-theme="light"] {
+  --bg: #FFFFFF;
+  --surface: #F5F5F7;
+  --card: #FFFFFF;
+  --ink: #1D1D20;
+  --muted: #73737D;
+  --border: #ECECF0;
+  --border-strong: #D2D2D7;
+  --brand: #6938EF;
+  --brand-hover: #5728D8;
+  --brand-soft: #F3EFFE;
+  --status-ok: #1E7B34;
+  --status-ok-soft: #E9F7EE;
+  --status-warn: #8A4B00;
+  --status-warn-soft: #FFF6E8;
+  --status-bad: #C4001A;
+  --status-bad-soft: #FFECEE;
+  --shadow-card: 0 8px 30px rgba(0, 0, 0, 0.05);
+}
+
+html[data-theme="dark"],
+html.dark {
+  --bg: #0B0B0C;
+  --surface: #1C1C1E;
+  --card: #151517;
+  --ink: #F5F5F7;
+  --muted: #A1A1A6;
+  --border: #2C2C2E;
+  --border-strong: #3A3A3C;
+  --brand: #7C5CF5;
+  --brand-hover: #6938EF;
+  --brand-soft: rgba(124, 92, 245, 0.16);
+  --status-ok: #4ADE80;
+  --status-ok-soft: #10261A;
+  --status-warn: #FBBF24;
+  --status-warn-soft: #2B2110;
+  --status-bad: #FF6B6B;
+  --status-bad-soft: #2E1416;
+  --shadow-card: 0 8px 30px rgba(0, 0, 0, 0.35);
 }
 
 body {
   margin: 0;
-  background-color: #0B0F19;
-  color: #F3F4F6;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-code, pre {
-  font-family: 'JetBrains Mono', monospace;
+code, pre, .font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Custom scrollbars */
@@ -24,27 +67,24 @@ code, pre {
 }
 
 ::-webkit-scrollbar-track {
-  background: #0f172a;
+  background: var(--bg);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: var(--border-strong);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: var(--muted);
 }
 
-/* Glassmorphism helpers */
-.glass-panel {
-  background: rgba(17, 24, 39, 0.75);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.glass-card {
-  background: rgba(30, 41, 59, 0.5);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+/* Reduced motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
