@@ -9,6 +9,10 @@ def test_s5_tenant_isolation_limits():
     
     from guard.main import app as guard_app
     from gateway.main import app as gateway_app
+    from common.clock import clock
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    clock.set_time(datetime(2026, 10, 9, 11, 0, 0, tzinfo=ZoneInfo("Asia/Kolkata")))
     
     guard_client = TestClient(guard_app)
     gateway_client = TestClient(gateway_app)

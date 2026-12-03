@@ -216,11 +216,15 @@ class AuditLogger:
         decision_id: Optional[str] = None,
         event_type: Optional[str] = None,
         limit: int = 100,
+        tenant_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Query audit log with filters."""
+        """Query audit log with filters. Invariant I13: Tenant-filtered queries."""
         query = "SELECT * FROM audit_events WHERE 1=1"
         params: List[Any] = []
 
+        if tenant_id:
+            query += " AND tenant_id = ?"
+            params.append(tenant_id)
         if decision_id:
             query += " AND decision_id = ?"
             params.append(decision_id)

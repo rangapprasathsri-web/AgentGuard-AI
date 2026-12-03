@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
 import AuthPage from './pages/AuthPage';
+import ControlPlanePage from './pages/ControlPlanePage';
 
 const InfoTooltip = ({ text }) => (
   <div className="relative group inline-flex items-center ml-1.5 cursor-help z-50 align-middle">
@@ -541,6 +542,7 @@ export default function App() {
             { id: 'audit', label: 'Audit Log & Chain', icon: FileText },
             { id: 'scenarios', label: 'Demo Scenarios', icon: Play, badge: '15' },
             { id: 'registries', label: 'Agents & Policies', icon: Database },
+            { id: 'control_plane', label: 'v2 Control Plane', icon: Cpu },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -629,6 +631,10 @@ export default function App() {
         )}
 
         {/* TAB 1: DECISIONS FEED */}
+        {activeTab === 'control_plane' && (
+          <ControlPlanePage guardApi={GUARD_API} />
+        )}
+
         {activeTab === 'feed' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 space-y-4">

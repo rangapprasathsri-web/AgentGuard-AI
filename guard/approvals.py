@@ -180,9 +180,12 @@ class ApprovalManager:
 
         return approval_id, None
 
-    def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+    def get_approval(self, approval_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         with self._get_connection() as conn:
-            cursor = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+            if tenant_id:
+                cursor = conn.execute("SELECT * FROM approvals WHERE id = ? AND tenant_id = ?", (approval_id, tenant_id))
+            else:
+                cursor = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,))
             row = cursor.fetchone()
             if row:
                 data = self._evaluate_expiry(row, conn)
@@ -193,9 +196,15 @@ class ApprovalManager:
                 return data
         return None
 
-    def list_approvals(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_approvals(self, status: Optional[str] = None, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
-            cursor = conn.execute("SELECT * FROM approvals ORDER BY risk_score DESC, created_at DESC")
+            if tenant_id:
+                cursor = conn.execute(
+                    "SELECT * FROM approvals WHERE tenant_id = ? ORDER BY risk_score DESC, created_at DESC",
+                    (tenant_id,),
+                )
+            else:
+                cursor = conn.execute("SELECT * FROM approvals ORDER BY risk_score DESC, created_at DESC")
             rows = cursor.fetchall()
             results = []
             for r in rows:
@@ -209,7 +218,7 @@ class ApprovalManager:
             return results
 
     def decide(
-        self, approval_id: str, decision: str, approver: str, reason: Optional[str] = None
+        self, approval_id: str, decision: str, approver: str, reason: Optional[str] = None, tenant_id: Optional[str] = None
     ) -> Tuple[bool, Optional[str]]:
         """
         Decides an approval (APPROVE | REJECT).
@@ -219,13 +228,19 @@ class ApprovalManager:
         now_iso = now_utc.isoformat()
         with self._get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+            if tenant_id:
+                cursor = conn.execute("SELECT * FROM approvals WHERE id = ? AND tenant_id = ?", (approval_id, tenant_id))
+            else:
+                cursor = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,))
             row = cursor.fetchone()
             if not row:
                 conn.rollback()
                 return False, "not_found"
 
             data = self._evaluate_expiry(row, conn)
+            if tenant_id and data["tenant_id"] != tenant_id:
+                conn.rollback()
+                return False, "tenant_mismatch"
             if data["status"] != ApprovalStatus.PENDING.value:
                 conn.rollback()
                 return False, f"cannot decide approval in status {data['status']}"

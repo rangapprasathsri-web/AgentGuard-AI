@@ -184,6 +184,8 @@ class EvaluationResponse(BaseModel):
     policy_version: str
     approval_id: Optional[str] = None
     authorization: Optional[Dict[str, Any]] = None
+    auth_token: Optional[str] = None
+    token: Optional[str] = None
     sig: Optional[str] = None
 
 

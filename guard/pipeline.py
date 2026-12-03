@@ -19,6 +19,7 @@ from guard.rag import PolicyRAGEngine
 from guard.registries import AgentRegistry, ResourceRegistry
 from guard.risk import RiskEngine
 from guard.rules import HardRulesEngine
+from common.tokens import GuardTokenIssuer
 
 
 class GuardPipeline:
@@ -32,6 +33,7 @@ class GuardPipeline:
         ledger: Optional[CumulativeLedger] = None,
         approval_manager: Optional[ApprovalManager] = None,
         rag_engine: Optional[PolicyRAGEngine] = None,
+        token_issuer: Optional[GuardTokenIssuer] = None,
     ):
         self.service_key = service_key
         self.agent_registry = agent_registry or AgentRegistry()
@@ -41,6 +43,7 @@ class GuardPipeline:
         self.ledger = ledger or CumulativeLedger()
         self.approval_manager = approval_manager or ApprovalManager()
         self.rag_engine = rag_engine or PolicyRAGEngine()
+        self.token_issuer = token_issuer or GuardTokenIssuer()
 
     def evaluate(
         self,
@@ -56,12 +59,12 @@ class GuardPipeline:
             request.agent_id, request.action.value, request.target, request.params
         )
         decision_id = f"dec_{uuid.uuid4().hex[:12]}"
-        policy_ver = get_policy_version()
+        policy_ver = get_policy_version(tenant_id=request.tenant_id, rag_engine=self.rag_engine)
 
-        # Step 2: Identity & Step 3: Context resolution
-        agent = self.agent_registry.get(request.agent_id)
-        resource = self.resource_registry.get(request.target)
-        is_known_target = self.resource_registry.is_known(request.target)
+        # Step 2: Identity & Step 3: Context resolution (Invariant I13)
+        agent = self.agent_registry.get(request.agent_id, tenant_id=request.tenant_id)
+        resource = self.resource_registry.get(request.target, tenant_id=request.tenant_id)
+        is_known_target = self.resource_registry.is_known(request.target, tenant_id=request.tenant_id)
 
         # Step 4: Hard policy rules (Evaluate ALL rules)
         matched_policies = self.rules_engine.evaluate_all(
@@ -86,7 +89,7 @@ class GuardPipeline:
         elif amount > 0:
             pass # Cumulative gate checked at the end in final ALLOW/REVIEW path
 
-        # RAG Policy Evidence retrieval (Section 10)
+        # RAG Policy Evidence retrieval (Section 10, Invariant I13 & I15)
         rag_chunks: List[str] = []
         if rag_citations is None:
             rag_chunks, citations, rag_status = self.rag_engine.retrieve(
@@ -94,6 +97,7 @@ class GuardPipeline:
                 target=request.target,
                 department=agent.department if agent else "",
                 top_k=3,
+                tenant_id=request.tenant_id,
             )
             rag_citations = citations
         else:
@@ -153,6 +157,9 @@ class GuardPipeline:
             # Check review candidates
             if severity_rank[cum_decision] == 2:
                 candidates.append((2, "cumulative_gate", DecisionOutcome.REVIEW))
+            if analyzer_status in ("degraded_fallback", "runaway_loop_detected"):
+                candidates.append((2, f"analyzer_{analyzer_status}", DecisionOutcome.REVIEW))
+                factors.append(f"analyzer_{analyzer_status}: escalated to REVIEW")
             if severity_rank[final_thresh_decision] == 2:
                 # Was this elevated by analyzer?
                 if final_thresh_decision == DecisionOutcome.REVIEW and threshold_decision == DecisionOutcome.ALLOW:
@@ -233,6 +240,17 @@ class GuardPipeline:
         else:
             final_risk_level = "HIGH"
 
+        # Issue Ed25519 authorization token if ALLOW (Invariant I16)
+        auth_token = None
+        if final_decision == DecisionOutcome.ALLOW:
+            auth_token = self.token_issuer.issue_token(
+                tenant_id=request.tenant_id,
+                agent_id=request.agent_id,
+                action_hash=action_hash,
+                decision_id=decision_id,
+                ttl_seconds=60,
+            )
+
         resp = EvaluationResponse(
             tenant_id=request.tenant_id,
             decision_id=decision_id,
@@ -249,6 +267,8 @@ class GuardPipeline:
             rag_status=rag_status,
             policy_version=policy_ver,
             approval_id=approval_id,
+            auth_token=auth_token,
+            token=auth_token,
         )
 
         # Sign the response
@@ -366,6 +386,15 @@ class GuardPipeline:
             # Commit the entire atomic authorize transaction
             conn.commit()
 
+            # Issue Ed25519 authorization token (Invariant I16)
+            token = self.token_issuer.issue_token(
+                tenant_id=appr.get("tenant_id", "demo"),
+                agent_id=request.agent_id,
+                action_hash=action_hash,
+                decision_id=appr["decision_id"],
+                ttl_seconds=60,
+            )
+
             # f) Return signed authorization
             auth_payload = {
                 "decision_id": appr["decision_id"],
@@ -376,6 +405,8 @@ class GuardPipeline:
                 "target": request.target,
                 "status": "authorized",
                 "issued_at": now_iso,
+                "token": token,
+                "auth_token": token,
             }
             sig = sign_payload(self.service_key, auth_payload)
             auth_payload["sig"] = sig

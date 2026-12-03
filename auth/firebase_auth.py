@@ -250,13 +250,14 @@ class OwnerDependency:
     async def __call__(
         self,
         authorization: Optional[str] = Header(None),
-        verifier: VerifierFunc = Depends(get_token_verifier),
+        verifier: Any = Depends(get_token_verifier),
     ) -> Dict[str, Any]:
+        actual_verifier = verifier if callable(verifier) else get_token_verifier()
         return await verify_owner_token(
             authorization=authorization,
             check_revoked=self.sensitive,
             require_verified=self.sensitive,
-            verifier=verifier,
+            verifier=actual_verifier,
         )
 
 

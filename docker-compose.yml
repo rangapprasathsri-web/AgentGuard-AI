@@ -1,0 +1,39 @@
+version: "3.9"
+
+services:
+  guard:
+    build: .
+    command: uvicorn guard.main:app --host 0.0.0.0 --port 8001
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env.guard
+    environment:
+      - LLM_MODE=${LLM_MODE:-mock}
+      - LLM_MODEL=${LLM_MODEL:-qwen/qwen-2.5-72b-instruct}
+    volumes:
+      - .:/app
+
+  gateway:
+    build: .
+    command: uvicorn gateway.main:app --host 0.0.0.0 --port 8002
+    ports:
+      - "8002:8002"
+    env_file:
+      - .env.gateway
+    depends_on:
+      - guard
+    volumes:
+      - .:/app
+
+  dashboard:
+    image: node:20-alpine
+    working_dir: /app/dashboard
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
+    ports:
+      - "5173:5173"
+    volumes:
+      - .:/app
+    depends_on:
+      - guard
+

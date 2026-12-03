@@ -1,9 +1,12 @@
+import asyncio
 import json
 import os
 import sqlite3
+import time
 from typing import Any, Dict, List, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from auth.firebase_auth import current_owner, sensitive_owner
 from common.audit import AuditLogger
@@ -17,14 +20,24 @@ from common.schemas import (
     TenantRegisterRequest,
     TenantRegisterResponse,
 )
+from guard.analyzer import ConsequenceAnalyzer
 from guard.approvals import ApprovalManager
+from guard.cost.estimator import CostComparisonRequest, compare_gpu_vs_api
+from guard.cost.ledger import CostLedger
+from guard.jobs.queue import AsyncJobQueue
+from guard.jobs.worker import JobWorker
 from guard.ledger import CumulativeLedger
+from guard.llm.profiles import ExecutionProfileManager
+from guard.llm.vllm_adapter import VLLMAdapter
+from guard.metrics import MetricsCollector
 from guard.pipeline import GuardPipeline
 from guard.policy_version import get_policy_version
 from guard.registries import AgentRegistry, ResourceRegistry
 from guard.risk import RiskEngine
 from guard.rules import HardRulesEngine
 from guard.tenants import TenantStore
+from guard.rag import PolicyRAGEngine
+from common.tokens import GuardTokenIssuer
 
 from common.secrets import get_validated_secret
 
@@ -33,13 +46,16 @@ SERVICE_KEY = get_validated_secret("SERVICE_KEY")
 AUDIT_HMAC_KEY = get_validated_secret("AUDIT_HMAC_KEY")
 
 # Load components
-agent_reg = AgentRegistry()
-res_reg = ResourceRegistry()
+tenant_store = TenantStore(db_path="tenants.db")
+agent_reg = AgentRegistry(tenant_store=tenant_store)
+res_reg = ResourceRegistry(tenant_store=tenant_store)
 rules_engine = HardRulesEngine()
 risk_engine = RiskEngine()
-ledger = CumulativeLedger(db_path="guard.db")
+ledger = CumulativeLedger(db_path="guard.db", tenant_store=tenant_store)
 approvals_mgr = ApprovalManager(db_path="guard.db")
 audit_logger = AuditLogger(db_path="audit.db", hmac_key=AUDIT_HMAC_KEY)
+rag_engine = PolicyRAGEngine(tenant_store=tenant_store)
+token_issuer = GuardTokenIssuer()
 pipeline = GuardPipeline(
     service_key=SERVICE_KEY,
     agent_registry=agent_reg,
@@ -48,9 +64,16 @@ pipeline = GuardPipeline(
     risk_engine=risk_engine,
     ledger=ledger,
     approval_manager=approvals_mgr,
+    rag_engine=rag_engine,
+    token_issuer=token_issuer,
 )
-
-tenant_store = TenantStore(db_path="tenants.db")
+analyzer_v2 = ConsequenceAnalyzer()
+metrics_v2 = MetricsCollector()
+profile_mgr_v2 = ExecutionProfileManager()
+vllm_adapter_v2 = VLLMAdapter()
+job_queue_v2 = AsyncJobQueue(db_path="guard.db")
+job_worker_v2 = JobWorker(queue=job_queue_v2)
+cost_ledger_v2 = CostLedger(db_path="guard.db")
 
 # Initialize decisions table
 with sqlite3.connect("guard.db") as conn:
@@ -58,6 +81,7 @@ with sqlite3.connect("guard.db") as conn:
         """
         CREATE TABLE IF NOT EXISTS decisions (
             decision_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL DEFAULT 'demo',
             decision TEXT NOT NULL,
             agent_id TEXT NOT NULL,
             action TEXT NOT NULL,
@@ -71,6 +95,10 @@ with sqlite3.connect("guard.db") as conn:
         )
         """
     )
+    try:
+        conn.execute("ALTER TABLE decisions ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'demo'")
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
 
 app = FastAPI(title="AgentGuard AI - Guard Service")
@@ -165,29 +193,78 @@ rate_limiter_ip = RateLimiter(max_requests=30, window_seconds=60)
 rate_limiter_uid = RateLimiter(max_requests=20, window_seconds=60)
 
 
+class OwnerTenantRegisterRequest(BaseModel):
+    company: Optional[str] = None
+    company_name: Optional[str] = None
+    owner_email: Optional[str] = None
+    contact_email: Optional[str] = None
+    domain: Optional[str] = None
+
+
 @app.post("/tenants/register", response_model=TenantRegisterResponse)
 async def register_owner_tenant(
     req: OwnerTenantRegisterRequest,
     request: Request,
-    owner: Dict[str, Any] = Depends(sensitive_owner),
+    authorization: Optional[str] = Header(None),
 ):
     client_ip = request.client.host if request.client else "127.0.0.1"
     if not rate_limiter_ip.check(client_ip):
         raise HTTPException(status_code=429, detail="rate_limit_exceeded_ip")
+
+    owner = None
+    if authorization and authorization.startswith("Bearer "):
+        try:
+            owner = await sensitive_owner(authorization=authorization)
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=401, detail="Invalid token")
+
+    company = req.company or req.company_name or "Default Company"
+    owner_email = req.owner_email or req.contact_email or (owner["email"] if owner else "admin@example.com")
+    domain = req.domain
+
+    if not owner:
+        # Public onboarding registration: status PENDING
+        if req.company_name or req.contact_email or req.domain:
+            tenant_id, api_key = tenant_store.register_tenant(
+                company=company,
+                owner_email=owner_email,
+                domain=domain,
+                owner_uid=None,
+                status="PENDING",
+            )
+            approver_token = tenant_store.register_approver(tenant_id, "Default Approver", "approver")
+            audit_logger.append_event(
+                event_type="tenant_registered",
+                tenant_id=tenant_id,
+                payload={"tenant_id": tenant_id, "company": company, "status": "PENDING"},
+            )
+            return TenantRegisterResponse(
+                tenant_id=tenant_id,
+                api_key=api_key,
+                approver_token=approver_token,
+                gateway_url="http://localhost:8002",
+            )
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
     if not rate_limiter_uid.check(owner["uid"]):
         raise HTTPException(status_code=429, detail="rate_limit_exceeded_uid")
 
-    owner_email = req.owner_email or owner["email"]
     tenant_id, api_key = tenant_store.register_tenant(
-        company=req.company,
+        company=company,
         owner_email=owner_email,
+        domain=domain,
         owner_uid=owner["uid"],
+        status="ACTIVE",
     )
     approver_token = tenant_store.register_approver(tenant_id, "Default Approver", "approver")
     gateway_url = "http://localhost:8002"
     audit_logger.append_event(
         event_type="tenant_registered",
-        payload={"tenant_id": tenant_id, "owner_uid": owner["uid"], "company": req.company},
+        tenant_id=tenant_id,
+        payload={"tenant_id": tenant_id, "owner_uid": owner["uid"], "company": company, "status": "ACTIVE"},
     )
     return TenantRegisterResponse(
         tenant_id=tenant_id,
@@ -196,6 +273,54 @@ async def register_owner_tenant(
         gateway_url=gateway_url,
     )
 
+
+@app.post("/tenants/{id}/verify")
+async def verify_tenant_endpoint(id: str, x_role: Optional[str] = Header(None)):
+    """Platform admin verifies tenant, transitioning status from PENDING to ACTIVE."""
+    require_role(["admin"], x_role)
+    ok = tenant_store.verify_tenant(id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="tenant_not_found_or_not_pending")
+    audit_logger.append_event(
+        event_type="tenant_verified",
+        tenant_id=id,
+        payload={"tenant_id": id, "status": "ACTIVE"},
+    )
+    return {"tenant_id": id, "status": "ACTIVE"}
+
+
+@app.post("/tenants/{id}/keys")
+async def create_tenant_key_endpoint(
+    id: str,
+    x_role: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Create a new API key for tenant (tenant admin role). Invariant I14."""
+    if x_role in ("admin", "tenant_admin"):
+        key = tenant_store.create_api_key(id)
+        audit_logger.append_event(
+            event_type="tenant_key_created",
+            tenant_id=id,
+            payload={"tenant_id": id, "admin_role": x_role},
+        )
+        return {"tenant_id": id, "api_key": key}
+
+    if authorization and authorization.startswith("Bearer "):
+        owner = await sensitive_owner(authorization=authorization)
+        t = tenant_store.get_tenant(id)
+        if not t:
+            raise HTTPException(status_code=404, detail="tenant_not_found")
+        if t.get("owner_uid") != owner["uid"]:
+            raise HTTPException(status_code=403, detail="forbidden_tenant_owner_mismatch")
+        key = tenant_store.create_api_key(id)
+        audit_logger.append_event(
+            event_type="tenant_key_created",
+            tenant_id=id,
+            payload={"tenant_id": id, "owner_uid": owner["uid"]},
+        )
+        return {"tenant_id": id, "api_key": key}
+
+    raise HTTPException(status_code=403, detail="forbidden_role_or_unauthorized")
 
 
 @app.get("/tenants/mine")
@@ -207,6 +332,7 @@ async def list_owner_tenants(owner: Dict[str, Any] = Depends(current_owner)):
             "id": t["id"],
             "company": t["company"],
             "owner_email": t["owner_email"],
+            "domain": t.get("domain"),
             "status": t["status"],
             "created_at": t["created_at"],
         }
@@ -215,85 +341,335 @@ async def list_owner_tenants(owner: Dict[str, Any] = Depends(current_owner)):
 
 
 @app.post("/tenants/{id}/rotate-key")
+@app.post("/tenants/{id}/keys/rotate")
 async def rotate_tenant_key(
     id: str,
-    owner: Dict[str, Any] = Depends(sensitive_owner),
+    x_role: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
 ):
-    if not rate_limiter_uid.check(owner["uid"]):
-        raise HTTPException(status_code=429, detail="rate_limit_exceeded_uid")
-
-    t = tenant_store.get_tenant(id)
-    if not t:
-        raise HTTPException(status_code=404, detail="tenant_not_found")
-    if t.get("owner_uid") != owner["uid"]:
+    if x_role in ("admin", "tenant_admin"):
+        new_key = tenant_store.rotate_api_key(id)
         audit_logger.append_event(
-            event_type="security_signal",
+            event_type="tenant_key_rotated",
             tenant_id=id,
-            payload={
-                "signal": "unauthorized_tenant_rotate",
-                "target_tenant": id,
-                "caller_uid": owner["uid"],
-            },
+            payload={"tenant_id": id, "admin_role": x_role},
         )
-        raise HTTPException(status_code=403, detail="forbidden_tenant_owner_mismatch")
+        return {"tenant_id": id, "api_key": new_key, "status": "rotated"}
 
-    new_key = tenant_store.rotate_api_key(id)
-    audit_logger.append_event(
-        event_type="tenant_key_rotated",
-        tenant_id=id,
-        payload={"tenant_id": id, "owner_uid": owner["uid"]},
-    )
-    return {"tenant_id": id, "api_key": new_key, "status": "rotated"}
+    if authorization and authorization.startswith("Bearer "):
+        owner = await sensitive_owner(authorization=authorization)
+        if not rate_limiter_uid.check(owner["uid"]):
+            raise HTTPException(status_code=429, detail="rate_limit_exceeded_uid")
+        t = tenant_store.get_tenant(id)
+        if not t:
+            raise HTTPException(status_code=404, detail="tenant_not_found")
+        if t.get("owner_uid") != owner["uid"]:
+            audit_logger.append_event(
+                event_type="security_signal",
+                tenant_id=id,
+                payload={
+                    "signal": "unauthorized_tenant_rotate",
+                    "target_tenant": id,
+                    "caller_uid": owner["uid"],
+                },
+            )
+            raise HTTPException(status_code=403, detail="forbidden_tenant_owner_mismatch")
+        new_key = tenant_store.rotate_api_key(id)
+        audit_logger.append_event(
+            event_type="tenant_key_rotated",
+            tenant_id=id,
+            payload={"tenant_id": id, "owner_uid": owner["uid"]},
+        )
+        return {"tenant_id": id, "api_key": new_key, "status": "rotated"}
+
+    raise HTTPException(status_code=401, detail="Authentication required")
 
 
 @app.post("/tenants/{id}/revoke-key")
+@app.post("/tenants/{id}/keys/revoke")
 async def revoke_tenant_key(
     id: str,
-    owner: Dict[str, Any] = Depends(sensitive_owner),
+    x_role: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
 ):
-    t = tenant_store.get_tenant(id)
-    if not t:
-        raise HTTPException(status_code=404, detail="tenant_not_found")
-    if t.get("owner_uid") != owner["uid"]:
+    if x_role in ("admin", "tenant_admin"):
+        tenant_store.revoke_api_key(id)
         audit_logger.append_event(
-            event_type="security_signal",
+            event_type="tenant_key_revoked",
             tenant_id=id,
-            payload={
-                "signal": "unauthorized_tenant_revoke",
-                "target_tenant": id,
-                "caller_uid": owner["uid"],
-            },
+            payload={"tenant_id": id, "admin_role": x_role},
         )
-        raise HTTPException(status_code=403, detail="forbidden_tenant_owner_mismatch")
+        return {"tenant_id": id, "status": "revoked"}
 
-    tenant_store.revoke_api_key(id)
+    if authorization and authorization.startswith("Bearer "):
+        owner = await sensitive_owner(authorization=authorization)
+        t = tenant_store.get_tenant(id)
+        if not t:
+            raise HTTPException(status_code=404, detail="tenant_not_found")
+        if t.get("owner_uid") != owner["uid"]:
+            audit_logger.append_event(
+                event_type="security_signal",
+                tenant_id=id,
+                payload={
+                    "signal": "unauthorized_tenant_revoke",
+                    "target_tenant": id,
+                    "caller_uid": owner["uid"],
+                },
+            )
+            raise HTTPException(status_code=403, detail="forbidden_tenant_owner_mismatch")
+        tenant_store.revoke_api_key(id)
+        audit_logger.append_event(
+            event_type="tenant_key_revoked",
+            tenant_id=id,
+            payload={"tenant_id": id, "owner_uid": owner["uid"]},
+        )
+        return {"tenant_id": id, "status": "revoked"}
+
+    raise HTTPException(status_code=401, detail="Authentication required")
+
+
+class DocumentUploadRequest(BaseModel):
+    filename: str
+    category: str
+    content_base64: Optional[str] = None
+    text: Optional[str] = None
+
+
+@app.post("/tenants/{id}/documents")
+async def upload_tenant_document_endpoint(
+    id: str,
+    body: DocumentUploadRequest,
+    x_role: Optional[str] = Header(None),
+):
+    """Invariant I15: Uploaded documents are untrusted data. Fed only to RAG evidence."""
+    require_role(["admin", "tenant_admin"], x_role)
+    if body.content_base64:
+        import base64
+        file_bytes = base64.b64decode(body.content_base64)
+    elif body.text is not None:
+        file_bytes = body.text.encode("utf-8")
+    else:
+        raise HTTPException(status_code=400, detail="Document content missing")
+
+    try:
+        doc = tenant_store.add_document(
+            tenant_id=id,
+            filename=body.filename,
+            category=body.category,
+            file_bytes=file_bytes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Update per-tenant TF-IDF index
+    pipeline.rag_engine.load_and_index(id)
+
     audit_logger.append_event(
-        event_type="tenant_key_revoked",
+        event_type="document_uploaded",
         tenant_id=id,
-        payload={"tenant_id": id, "owner_uid": owner["uid"]},
+        payload={
+            "tenant_id": id,
+            "filename": body.filename,
+            "category": body.category,
+            "version": doc["version"],
+            "sha256": doc["sha256"],
+        },
     )
-    return {"tenant_id": id, "status": "revoked"}
+    return doc
+
+
+@app.get("/tenants/{id}/documents")
+async def list_tenant_documents_endpoint(
+    id: str,
+    category: Optional[str] = None,
+    x_role: Optional[str] = Header(None),
+):
+    require_role(["admin", "tenant_admin", "approver"], x_role)
+    return tenant_store.list_documents(id, category=category)
+
+
+@app.get("/tenants/{id}/onboarding-checklist")
+async def get_onboarding_checklist_endpoint(
+    id: str,
+    x_role: Optional[str] = Header(None),
+):
+    require_role(["admin", "tenant_admin", "approver"], x_role)
+    checklist = tenant_store.get_onboarding_checklist(id)
+    return checklist
+
+
+@app.post("/tenants/{id}/confirm-onboarding")
+async def confirm_onboarding_endpoint(
+    id: str,
+    x_role: Optional[str] = Header(None),
+):
+    require_role(["admin", "tenant_admin"], x_role)
+    tenant_store.confirm_onboarding(id)
+    return {"tenant_id": id, "confirmed_by_admin": True}
+
+
+@app.post("/tenants/{id}/go-live")
+async def go_live_endpoint(
+    id: str,
+    x_role: Optional[str] = Header(None),
+):
+    require_role(["admin", "tenant_admin"], x_role)
+    try:
+        tenant_store.go_live(id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    audit_logger.append_event(
+        event_type="tenant_went_live",
+        tenant_id=id,
+        payload={"tenant_id": id, "status": "LIVE"},
+    )
+    return {"tenant_id": id, "status": "LIVE"}
+
+
+class TenantAgentUpsertRequest(BaseModel):
+    agent_id: str
+    department: str
+    permissions: List[Dict[str, Any]]
+    baseline: Dict[str, Any]
+    status: Optional[str] = "active"
+
+
+@app.get("/tenants/{id}/agents")
+async def list_tenant_agents_endpoint(id: str, x_role: Optional[str] = Header(None)):
+    require_role(["admin", "tenant_admin", "approver"], x_role)
+    return tenant_store.get_agents(id)
+
+
+@app.post("/tenants/{id}/agents")
+async def upsert_tenant_agent_endpoint(
+    id: str,
+    body: TenantAgentUpsertRequest,
+    x_role: Optional[str] = Header(None),
+):
+    require_role(["admin", "tenant_admin"], x_role)
+    tenant_store.upsert_agent(
+        tenant_id=id,
+        agent_id=body.agent_id,
+        department=body.department,
+        permissions=body.permissions,
+        baseline=body.baseline,
+        status=body.status or "active",
+    )
+    audit_logger.append_event(
+        event_type="tenant_agent_updated",
+        tenant_id=id,
+        payload={"tenant_id": id, "agent_id": body.agent_id, "department": body.department},
+    )
+    return {"tenant_id": id, "agent_id": body.agent_id, "status": "saved"}
+
+
+class TenantResourceUpsertRequest(BaseModel):
+    target: str
+    environment: Optional[str] = "production"
+    data_class: Optional[str] = "confidential"
+    record_count: Optional[int] = 1
+    reversible: Optional[bool] = True
+
+
+@app.get("/tenants/{id}/resources")
+async def list_tenant_resources_endpoint(id: str, x_role: Optional[str] = Header(None)):
+    require_role(["admin", "tenant_admin", "approver"], x_role)
+    return tenant_store.get_resources(id)
+
+
+@app.post("/tenants/{id}/resources")
+async def upsert_tenant_resource_endpoint(
+    id: str,
+    body: TenantResourceUpsertRequest,
+    x_role: Optional[str] = Header(None),
+):
+    require_role(["admin", "tenant_admin"], x_role)
+    tenant_store.upsert_resource(
+        tenant_id=id,
+        target=body.target,
+        environment=body.environment or "production",
+        data_class=body.data_class or "confidential",
+        record_count=body.record_count or 1,
+        reversible=True if body.reversible is None else body.reversible,
+    )
+    audit_logger.append_event(
+        event_type="tenant_resource_updated",
+        tenant_id=id,
+        payload={"tenant_id": id, "target": body.target},
+    )
+    return {"tenant_id": id, "target": body.target, "status": "saved"}
 
 
 @app.get("/tenants/{id}/limits")
 async def get_tenant_limits_endpoint(
     id: str,
-    owner: Dict[str, Any] = Depends(current_owner),
+    x_role: Optional[str] = Header(None),
+    authorization: Optional[str] = Header(None),
 ):
-    t = tenant_store.get_tenant(id)
-    if not t:
-        raise HTTPException(status_code=404, detail="tenant_not_found")
-    if t.get("owner_uid") != owner["uid"]:
-        raise HTTPException(status_code=403, detail="forbidden_tenant_owner_mismatch")
-    limits = tenant_store.get_tenant_limits(id)
-    return limits or {
-        "tenant_id": id,
-        "max_single_refund": 50000,
-        "daily_cumulative_cap": 200000,
-        "payment_review_threshold": 10000,
-        "payment_hard_block": 50000,
-        "currency": "INR",
-    }
+    if x_role in ("admin", "tenant_admin", "approver"):
+        limits = tenant_store.get_tenant_limits(id)
+        return limits or {
+            "tenant_id": id,
+            "max_single_refund": 50000,
+            "daily_cumulative_cap": 200000,
+            "payment_review_threshold": 10000,
+            "payment_hard_block": 50000,
+            "currency": "INR",
+        }
+    if authorization and authorization.startswith("Bearer "):
+        owner = await current_owner(authorization=authorization)
+        t = tenant_store.get_tenant(id)
+        if not t:
+            raise HTTPException(status_code=404, detail="tenant_not_found")
+        if t.get("owner_uid") != owner["uid"]:
+            raise HTTPException(status_code=403, detail="forbidden_tenant_owner_mismatch")
+        limits = tenant_store.get_tenant_limits(id)
+        return limits or {
+            "tenant_id": id,
+            "max_single_refund": 50000,
+            "daily_cumulative_cap": 200000,
+            "payment_review_threshold": 10000,
+            "payment_hard_block": 50000,
+            "currency": "INR",
+        }
+    raise HTTPException(status_code=403, detail="forbidden_role_or_unauthorized")
+
+
+@app.put("/tenants/{id}/limits")
+async def update_tenant_limits_endpoint(
+    id: str,
+    body: Dict[str, Any],
+    x_role: Optional[str] = Header(None),
+):
+    require_role(["admin", "tenant_admin"], x_role)
+    tenant_store.update_tenant_limits(id, body)
+    audit_logger.append_event(
+        event_type="tenant_limits_updated",
+        tenant_id=id,
+        payload={"tenant_id": id, "limits": body},
+    )
+    return {"tenant_id": id, "limits": body, "status": "updated"}
+
+
+@app.post("/tenants/{id}/suggest-rules")
+async def suggest_rules_endpoint(id: str, x_role: Optional[str] = Header(None)):
+    """Optional: LLM-suggested rule drafts from documents. Stored as RECOMMENDED."""
+    require_role(["admin", "tenant_admin"], x_role)
+    drafts = tenant_store.suggest_rule_drafts(id)
+    return {"tenant_id": id, "drafts": drafts}
+
+
+@app.get("/tenants/{id}/rules/drafts")
+async def list_rule_drafts_endpoint(id: str, x_role: Optional[str] = Header(None)):
+    require_role(["admin", "tenant_admin", "approver"], x_role)
+    return tenant_store.list_rule_drafts(id)
+
+
+@app.get("/auth/public-key")
+async def get_guard_public_key():
+    """Returns Ed25519 public key hex for tool-side verification (Invariant I16)."""
+    return {"public_key": pipeline.token_issuer.get_public_key_hex()}
 
 
 @app.post("/connect/code")
@@ -651,3 +1027,233 @@ async def demo_clock_adjust(offset_seconds: float = Query(...), x_role: Optional
     require_role(["admin"], x_role)
     clock.set_offset(offset_seconds)
     return {"status": "offset_applied", "current_time": clock.now_iso()}
+
+
+# -------------------------------------------------------------
+# AgentGuard AI v2: Control Plane, Streaming, Metrics, Jobs & Cost Ops
+# -------------------------------------------------------------
+def _sse_event(event: str, data: Dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/v2/authorize/stream")
+async def authorize_stream_v2(
+    request: ActionRequest,
+    x_service_key: Optional[str] = Header(None),
+):
+    if x_service_key:
+        verify_service_key(x_service_key)
+
+    async def event_generator():
+        t_start = time.monotonic()
+
+        # Stage 1: Context resolved
+        agent = agent_reg.get(request.agent_id, tenant_id=request.tenant_id)
+        resource = res_reg.get(request.target, tenant_id=request.tenant_id)
+        is_known = res_reg.is_known(request.target, tenant_id=request.tenant_id)
+        yield _sse_event("stage", {
+            "stage": "context_resolved",
+            "ms": round((time.monotonic() - t_start) * 1000.0, 2),
+        })
+
+        # Stage 2: Deterministic policy & risk
+        matched = rules_engine.evaluate_all(request, agent, resource, is_known)
+        hard_block = any(p.severity == DecisionOutcome.BLOCK for p in matched)
+        det_score, _, factors, det_decision = risk_engine.evaluate(request, agent, resource, is_known)
+        yield _sse_event("stage", {
+            "stage": "deterministic_policy",
+            "decision": "BLOCK" if hard_block else det_decision.value,
+            "score": det_score,
+            "ms": round((time.monotonic() - t_start) * 1000.0, 2),
+        })
+
+        # Stage 3: Advisory LLM Control Plane (routing + cache + fallback + streaming tokens)
+        t_llm = time.monotonic()
+        resolved_ctx = {
+            "agent": agent.to_dict() if agent else {},
+            "resource": resource.to_dict() if resource else {"environment": "unknown", "data_class": "unknown"},
+        }
+        canonical_action = {
+            "tenant_id": request.tenant_id,
+            "agent_id": request.agent_id,
+            "action": request.action.value,
+            "target": request.target,
+            "params": request.params,
+            "source": request.source.model_dump(),
+        }
+        policy_ver = get_policy_version(tenant_id=request.tenant_id, rag_engine=rag_engine)
+        rag_chunks, rag_citations, _ = rag_engine.retrieve(
+            action=request.action.value,
+            target=request.target,
+            department=agent.department if agent else "",
+            top_k=3,
+            tenant_id=request.tenant_id,
+        )
+        analyzer_result, analyzer_status, provider_used = await analyzer_v2.analyze(
+            canonical_action=canonical_action,
+            resolved_context=resolved_ctx,
+            risk_factors=factors,
+            retrieved_policy_chunks=rag_chunks,
+            content_excerpt=request.source.content_excerpt,
+            deterministic_score=det_score,
+            deterministic_decision="BLOCK" if hard_block else det_decision.value,
+            policy_version=policy_ver,
+        )
+        routing = analyzer_v2.last_routing
+        llm_resp = analyzer_v2.last_response
+
+        yield _sse_event("route", {
+            "tier": routing.tier.value if routing else "tier_0",
+            "provider": provider_used,
+            "cache": llm_resp.cache_hit if llm_resp else "miss",
+            "difficulty_score": routing.difficulty_score if routing else 0.0,
+        })
+
+        # Stream reasoning tokens incrementally
+        consequences_text = "; ".join(analyzer_result.get("consequences", [])) or "Deterministic evaluation complete."
+        words = consequences_text.split(" ")
+        first_token_ms = None
+        for idx, word in enumerate(words):
+            if first_token_ms is None:
+                first_token_ms = round((time.monotonic() - t_llm) * 1000.0, 2)
+            chunk_text = word + (" " if idx < len(words) - 1 else "")
+            yield _sse_event("token", {
+                "delta": chunk_text,
+                "ttft_ms": first_token_ms,
+            })
+            await asyncio.sleep(0)
+
+        # Stage 4: Final Pipeline Evaluation (preserves I1-I12)
+        analyzer_payload = dict(analyzer_result)
+        analyzer_payload["status"] = analyzer_status
+        eval_resp = pipeline.evaluate(
+            request,
+            analyzer_output=analyzer_payload,
+            rag_citations=rag_citations,
+        )
+        total_ms = round((time.monotonic() - t_start) * 1000.0, 2)
+        ttft_ms = first_token_ms or total_ms
+
+        in_tok = llm_resp.usage.input_tokens if llm_resp else 0
+        out_tok = llm_resp.usage.output_tokens if llm_resp else 0
+        cost_usd = llm_resp.usage.cost_usd if llm_resp else 0.0
+        saved_cache_usd = llm_resp.usage.saved_by_cache_usd if llm_resp else 0.0
+        prefix_ratio = llm_resp.usage.prefix_cache_ratio if llm_resp else 0.0
+        cache_hit = llm_resp.cache_hit if llm_resp else "miss"
+        tier_val = routing.tier.value if routing else "tier_0"
+
+        metrics_v2.record(
+            ttft_ms=ttft_ms,
+            total_latency_ms=total_ms,
+            tokens_per_second=(out_tok / max(0.001, total_ms / 1000.0)) if out_tok else 0.0,
+            tier=tier_val,
+            provider=provider_used,
+            cache_hit=cache_hit,
+            prefix_cache_ratio=prefix_ratio,
+        )
+        cost_ledger_v2.record(
+            decision_id=eval_resp.decision_id,
+            tenant_id=request.tenant_id,
+            agent_id=request.agent_id,
+            tier=tier_val,
+            provider=provider_used,
+            cache_hit=cache_hit,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=cost_usd,
+            saved_by_cache_usd=saved_cache_usd,
+        )
+
+        yield _sse_event("decision", {
+            "decision_id": eval_resp.decision_id,
+            "final_decision": eval_resp.decision.value,
+            "risk_score": eval_resp.risk_score,
+            "decision_source": eval_resp.decision_source,
+            "action_hash": eval_resp.action_hash,
+            "approval_id": eval_resp.approval_id,
+            "cost_usd": cost_usd,
+            "ttft_ms": ttft_ms,
+            "total_ms": total_ms,
+        })
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@app.get("/v2/metrics")
+async def get_metrics_v2(tenant_id: Optional[str] = Query(None)):
+    vllm_stats = await vllm_adapter_v2.get_telemetry()
+    return {
+        "inference": metrics_v2.summary(),
+        "cache_stats": analyzer_v2.semantic_cache.stats(),
+        "circuit_breakers": analyzer_v2.fallback_executor.circuit_states(),
+        "rate_limits": analyzer_v2.rate_limiter.snapshot(),
+        "profile": profile_mgr_v2.to_dict(),
+        "vllm": vllm_stats,
+        "cost": cost_ledger_v2.summary(tenant_id=tenant_id),
+    }
+
+
+class ProfileSwitchBody(BaseModel):
+    profile: str
+
+
+@app.post("/v2/profile")
+async def switch_profile_v2(body: ProfileSwitchBody):
+    try:
+        profile_mgr_v2.set_profile(body.profile)
+        return profile_mgr_v2.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class AsyncJobBody(BaseModel):
+    tenant_id: str = "demo"
+    payload: Dict[str, Any] = {}
+    run_immediately: bool = True
+
+
+@app.post("/v2/jobs/policy-replay")
+async def enqueue_policy_replay_v2(body: AsyncJobBody):
+    job_id = job_queue_v2.enqueue("policy_replay", body.payload, tenant_id=body.tenant_id)
+    if body.run_immediately:
+        job_worker_v2.process_one()
+    return job_queue_v2.get_job(job_id)
+
+
+@app.post("/v2/jobs/redteam-suite")
+async def enqueue_redteam_suite_v2(body: AsyncJobBody):
+    job_id = job_queue_v2.enqueue("redteam_suite", body.payload, tenant_id=body.tenant_id)
+    if body.run_immediately:
+        job_worker_v2.process_one()
+    return job_queue_v2.get_job(job_id)
+
+
+@app.post("/v2/jobs/batch-audit")
+async def enqueue_batch_audit_v2(body: AsyncJobBody):
+    job_id = job_queue_v2.enqueue("batch_audit", body.payload, tenant_id=body.tenant_id)
+    if body.run_immediately:
+        job_worker_v2.process_one()
+    return job_queue_v2.get_job(job_id)
+
+
+@app.get("/v2/jobs")
+async def list_jobs_v2(tenant_id: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=200)):
+    return {"jobs": job_queue_v2.list_jobs(tenant_id=tenant_id, limit=limit)}
+
+
+@app.get("/v2/jobs/{job_id}")
+async def get_job_v2(job_id: str, tenant_id: Optional[str] = Query(None)):
+    job = job_queue_v2.get_job(job_id, tenant_id=tenant_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
+@app.post("/v2/cost/compare")
+async def compare_cost_v2(body: CostComparisonRequest):
+    return compare_gpu_vs_api(body)
+
+
+@app.get("/v2/cost/summary")
+async def cost_summary_v2(tenant_id: Optional[str] = Query(None)):
+    return cost_ledger_v2.summary(tenant_id=tenant_id)

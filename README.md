@@ -5,6 +5,38 @@
 
 ---
 
+## What's New in AgentGuard AI v2 (SLAY HACKS 2026)
+
+AgentGuard AI v2 upgrades the Guard Service's intelligence layer into a **Production LLM Inference, Reliability & Cost Control Plane** while preserving all 12 Security Invariants (I1–I12):
+
+```
+ActionRequest ─► Deterministic Rules & Risk (I1–I12)
+                       │
+                       ▼ (Advisory Only — Never Weakens BLOCK)
+               ┌──────────────────────────────────────────────────┐
+               │ v2 Control Plane (guard/llm/, guard/jobs/, cost/)│
+               │  • Tier 0/1/2 Difficulty Router (policies/routing.yaml)
+               │  • Token Budgets & Runaway Loop Breaker          │
+               │  • Tenant & Policy-Version Scoped Semantic Cache │
+               │  • Static-First Prefix Cache Prompt Builder      │
+               │  • Fallback Chain + Circuit Breaker (→ REVIEW)   │
+               │  • SSE Streaming (/v2/authorize/stream) + TTFT   │
+               │  • Self-Hosted vLLM (PagedAttention/Batching)    │
+               │  • SQLite Async Jobs & JSONL Batch Audit         │
+               └──────────────────────────────────────────────────┘
+```
+
+### Benchmark: Baseline v1 vs. Optimized v2 (500k req/mo model)
+
+| Metric | Baseline (All Tier 2, Uncached) | AgentGuard v2 (Routed + Cached) | Improvement |
+| :--- | :--- | :--- | :--- |
+| **Monthly Inference Spend** | \$2,100.00 | \$242.55 | **~88% Cost Reduction** |
+| **Tier 0 Deterministic Skip** | 0% | 30% (\$0.00/req) | Zero LLM latency on low-risk reads & hard blocks |
+| **Semantic + Prefix Cache Hit** | 0% | 35% Semantic + 50% Prefix | 0ms TTFT on cache hits |
+| **Failover & Safe Degradation** | Single provider | Circuit breaker → vLLM → `REVIEW` | Zero silent `ALLOW` on outage |
+
+---
+
 ## 1. Architecture Overview
 
 AgentGuard AI sits between autonomous departmental AI agents and enterprise databases/tools. It provides deterministic policy enforcement, multi-dimensional risk scoring, atomic sliding cumulative limits, advisory GenAI consequence analysis, policy-evidence RAG, human-in-the-loop approvals, and an HMAC-SHA256 tamper-evident audit ledger.

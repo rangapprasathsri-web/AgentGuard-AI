@@ -23,8 +23,9 @@ class ResourceRecord:
 
 
 class ResourceRegistry:
-    def __init__(self, config_path: str = "config/resources.yaml"):
+    def __init__(self, config_path: str = "config/resources.yaml", tenant_store: Optional[Any] = None):
         self.config_path = config_path
+        self.tenant_store = tenant_store
         self._resources: Dict[str, ResourceRecord] = {}
         self.load()
 
@@ -42,14 +43,33 @@ class ResourceRegistry:
                         reversible=bool(details.get("reversible", True)),
                     )
 
-    def get(self, target: str) -> Optional[ResourceRecord]:
+    def get(self, target: str, tenant_id: Optional[str] = None) -> Optional[ResourceRecord]:
+        """Invariant I13: Tenant-scoped resource lookup."""
+        if tenant_id and self.tenant_store:
+            rec = self.tenant_store.get_resource(tenant_id, target)
+            if rec:
+                return ResourceRecord(
+                    target=rec["target"],
+                    environment=rec["environment"],
+                    data_class=rec["data_class"],
+                    record_count=rec["record_count"],
+                    reversible=rec["reversible"],
+                )
+
         return self._resources.get(target)
 
-    def is_known(self, target: str) -> bool:
-        return target in self._resources
 
-    def all_resources(self) -> Dict[str, Dict[str, Any]]:
-        return {target: rec.to_dict() for target, rec in self._resources.items()}
+    def is_known(self, target: str, tenant_id: Optional[str] = None) -> bool:
+        return self.get(target, tenant_id=tenant_id) is not None
+
+    def all_resources(self, tenant_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+        if tenant_id and tenant_id != "demo" and self.tenant_store:
+            return self.tenant_store.get_resources(tenant_id)
+
+        res = {target: rec.to_dict() for target, rec in self._resources.items()}
+        if self.tenant_store:
+            res.update(self.tenant_store.get_resources("demo"))
+        return res
 
 
 class AgentPermission:
@@ -102,8 +122,9 @@ class AgentRecord:
 
 
 class AgentRegistry:
-    def __init__(self, config_path: str = "config/agents.yaml"):
+    def __init__(self, config_path: str = "config/agents.yaml", tenant_store: Optional[Any] = None):
         self.config_path = config_path
+        self.tenant_store = tenant_store
         self._agents: Dict[str, AgentRecord] = {}
         self.load()
 
@@ -133,15 +154,59 @@ class AgentRegistry:
                         baseline=baseline,
                     )
 
-    def get(self, agent_id: str) -> Optional[AgentRecord]:
+    def get(self, agent_id: str, tenant_id: Optional[str] = None) -> Optional[AgentRecord]:
+        """Invariant I13: Tenant-scoped agent lookup."""
+        if tenant_id and self.tenant_store:
+            rec = self.tenant_store.get_agent(tenant_id, agent_id)
+            if rec:
+                perms = [
+                    AgentPermission(
+                        action=p.get("action", ""),
+                        target_pattern=p.get("target_pattern", ""),
+                    )
+                    for p in rec.get("permissions", [])
+                ]
+                b_dict = rec.get("baseline", {})
+                baseline = AgentBaseline(
+                    typical_actions=b_dict.get("typical_actions", []),
+                    max_normal_amount=b_dict.get("max_normal_amount"),
+                )
+                return AgentRecord(
+                    agent_id=rec["agent_id"],
+                    department=rec.get("department", "unknown"),
+                    status=rec.get("status", "active"),
+                    permissions=perms,
+                    baseline=baseline,
+                )
+
         return self._agents.get(agent_id)
 
-    def set_status(self, agent_id: str, status: str) -> bool:
+
+    def set_status(self, agent_id: str, status: str, tenant_id: Optional[str] = None) -> bool:
         """Update agent status (active|inactive). Admin kill-switch."""
+        if tenant_id and self.tenant_store:
+            agent = self.tenant_store.get_agent(tenant_id, agent_id)
+            if agent:
+                self.tenant_store.upsert_agent(
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    department=agent["department"],
+                    permissions=agent["permissions"],
+                    baseline=agent["baseline"],
+                    status=status,
+                )
+                return True
+
         if agent_id in self._agents:
             self._agents[agent_id].status = status
             return True
         return False
 
-    def all_agents(self) -> Dict[str, Dict[str, Any]]:
-        return {agent_id: rec.to_dict() for agent_id, rec in self._agents.items()}
+    def all_agents(self, tenant_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+        if tenant_id and tenant_id != "demo" and self.tenant_store:
+            return self.tenant_store.get_agents(tenant_id)
+
+        res = {agent_id: rec.to_dict() for agent_id, rec in self._agents.items()}
+        if self.tenant_store:
+            res.update(self.tenant_store.get_agents("demo"))
+        return res

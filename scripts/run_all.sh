@@ -37,8 +37,12 @@ env -i PATH="$PATH" PYTHONPATH="." bash -c 'set -a; source .env.agents; set +a; 
 echo "Starting Operator Demo service on port 8004..."
 env -i PATH="$PATH" PYTHONPATH="." bash -c 'set -a; source .env.demo; set +a; exec python3 -m uvicorn demo.main:app --port 8004 --host 0.0.0.0' &
 
-# 5. Dashboard (:5173)
+# 5. Governance Dashboard (:5173)
 echo "Starting Governance Dashboard on port 5173..."
-cd dashboard && npm run dev -- --host 127.0.0.1 --port 5173 &
+(cd dashboard && npm run dev -- --host 127.0.0.1 --port 5173) &
+
+# 6. Landing Page (:5174)
+echo "Starting Landing Page on port 5174..."
+(cd landing && npm run dev -- --host 127.0.0.1 --port 5174) &
 
 wait

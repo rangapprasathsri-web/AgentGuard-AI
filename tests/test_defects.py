@@ -313,12 +313,19 @@ def test_defect_3_no_default_secrets(monkeypatch):
     monkeypatch.delenv("TOOL_CREDENTIAL", raising=False)
     monkeypatch.delenv("ALLOW_INSECURE_DEV", raising=False)
     
+    import sys
+    if "gateway.main" in sys.modules:
+        del sys.modules["gateway.main"]
+    if "guard.main" in sys.modules:
+        del sys.modules["guard.main"]
+
     import importlib
     with pytest.raises(RuntimeError, match="missing"):
         import gateway.main
         
     with pytest.raises(RuntimeError, match="missing"):
         import guard.main
+
 def test_defect_4_analyzer_deadline():
     """
     Give the analyzer one total deadline of 4s across all failover attempts.

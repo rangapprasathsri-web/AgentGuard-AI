@@ -1,0 +1,125 @@
+# AgentGuard AI v2 — Production Inference, Reliability & Cost Control Plane Policy
+
+routing:
+  tiers:
+    tier_0:
+      name: skip_llm
+      description: Deterministic ALLOW (low-risk read) or deterministic BLOCK (hard policy violation)
+      cost_per_1m_input_usd: 0.0
+      cost_per_1m_output_usd: 0.0
+    tier_1:
+      name: fast_tier
+      description: Fast, low-cost model for medium-risk internal actions
+      difficulty_min: 0.20
+      difficulty_max: 0.64
+      timeout_seconds: 2.5
+      models:
+        - gemini-2.0-flash
+        - gpt-4o-mini
+        - vllm-local-8b
+      fallback_chain:
+        - gemini_flash
+        - openai_mini
+        - self_hosted_vllm
+        - deterministic_safe_review
+      cost_per_1m_input_usd: 0.15
+      cost_per_1m_output_usd: 0.60
+    tier_2:
+      name: deep_tier
+      description: Frontier reasoning model for high blast-radius, external, or anomalous actions
+      difficulty_min: 0.65
+      difficulty_max: 1.00
+      timeout_seconds: 6.0
+      models:
+        - gemini-2.5-pro
+        - gpt-4o
+        - claude-3-7-sonnet
+      fallback_chain:
+        - gemini_pro
+        - openai_frontier
+        - self_hosted_vllm
+        - deterministic_safe_review
+      cost_per_1m_input_usd: 2.50
+      cost_per_1m_output_usd: 10.00
+
+  escalation_rules:
+    high_risk_environments: ["production", "prod"]
+    high_risk_data_classes: ["financial", "pii", "restricted", "secret"]
+    external_source_types: ["external", "external_content"]
+    cumulative_proximity_threshold: 0.70
+
+reliability:
+  circuit_breaker:
+    failure_threshold: 3
+    failure_window_seconds: 30.0
+    cooldown_seconds: 45.0
+  backoff:
+    base_seconds: 0.25
+    cap_seconds: 4.0
+    max_retries: 2
+    jitter: full
+
+rate_limits:
+  priority_1_reserve_ratio: 0.20
+  providers:
+    gemini_flash:
+      rpm: 120
+      tpm: 200000
+      keys: ["default"]
+    gemini_pro:
+      rpm: 60
+      tpm: 120000
+      keys: ["default"]
+    openai_mini:
+      rpm: 100
+      tpm: 150000
+      keys: ["default"]
+    openai_frontier:
+      rpm: 60
+      tpm: 100000
+      keys: ["default"]
+    self_hosted_vllm:
+      rpm: 300
+      tpm: 500000
+      keys: ["local"]
+    mock:
+      rpm: 10000
+      tpm: 10000000
+      keys: ["mock"]
+
+semantic_cache:
+  enabled: true
+  similarity_threshold: 0.94
+  ttl_seconds: 3600
+  max_entries: 5000
+  disable_semantic_for_data_classes: ["financial", "restricted"]
+  disable_semantic_for_actions: ["DELETE", "TRANSFER", "CHANGE_PERMISSION"]
+
+budgets:
+  per_request:
+    max_input_tokens: 4096
+    max_output_tokens: 512
+    rag_token_budget: 800
+    summary_token_budget: 400
+  per_session:
+    max_total_tokens: 32000
+    loop_repeat_threshold: 4
+    loop_window_seconds: 60
+  per_tenant:
+    hourly_token_cap: 500000
+    daily_token_cap: 5000000
+    soft_cap_ratio: 0.80
+    daily_usd_cap: 50.0
+
+profiles:
+  realtime_interactive:
+    streaming: true
+    max_batch_wait_ms: 0
+    batch_size: 1
+    max_input_tokens: 2048
+  high_throughput_audit:
+    streaming: false
+    max_batch_wait_ms: 250
+    batch_size: 16
+    max_input_tokens: 4096
+
