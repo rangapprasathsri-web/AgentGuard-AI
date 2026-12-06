@@ -1,7 +1,13 @@
+cryptography==50.0.1
 fastapi==0.141.1
-pydantic==2.13.5
 httpx==0.28.1
-uvicorn==0.52.4
+prometheus_client==0.26.0
+pydantic==2.13.5
+PyJWT==2.15.0
+PyYAML==6.0.3
+redis==8.1.0
 scikit-learn==1.8.0rc1
-pytest==9.1.1
-pyyaml==6.0.3
+SQLAlchemy==2.0.57
+uvicorn==0.52.4
+asyncpg==0.30.0
+alembic==1.14.1

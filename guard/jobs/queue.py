@@ -5,6 +5,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from common.redis_client import RedisStateBackend
 
 
 class AsyncJobQueue:
@@ -15,6 +16,7 @@ class AsyncJobQueue:
 
     def __init__(self, db_path: str = "guard.db"):
         self.db_path = db_path
+        self._redis = RedisStateBackend(namespace="ag:jobs")
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:

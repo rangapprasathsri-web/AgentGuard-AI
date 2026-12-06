@@ -1,39 +1,125 @@
-version: "3.9"
-
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agentguard}
+      POSTGRES_USER: ${POSTGRES_USER:-agentguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentguard_local_dev}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentguard} -d ${POSTGRES_DB:-agentguard}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentguard-net
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - agentguard-net
+
   guard:
-    build: .
-    command: uvicorn guard.main:app --host 0.0.0.0 --port 8001
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.guard
+    env_file:
+      - .env.example
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-agentguard}:${POSTGRES_PASSWORD:-agentguard_local_dev}@postgres:5432/${POSTGRES_DB:-agentguard}
+      REDIS_URL: redis://redis:6379/0
+      LLM_MODE: ${LLM_MODE:-mock}
+      LLM_MODEL: ${LLM_MODEL:-qwen/qwen-2.5-72b-instruct}
     ports:
       - "8001:8001"
-    env_file:
-      - .env.guard
-    environment:
-      - LLM_MODE=${LLM_MODE:-mock}
-      - LLM_MODEL=${LLM_MODEL:-qwen/qwen-2.5-72b-instruct}
-    volumes:
-      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentguard-net
 
   gateway:
-    build: .
-    command: uvicorn gateway.main:app --host 0.0.0.0 --port 8002
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.gateway
+    env_file:
+      - .env.example
+    environment:
+      GUARD_URL: http://guard:8001
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "8002:8002"
-    env_file:
-      - .env.gateway
     depends_on:
-      - guard
-    volumes:
-      - .:/app
+      guard:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentguard-net
+
+  agents:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.agents
+    env_file:
+      - .env.example
+    environment:
+      GATEWAY_URL: http://gateway:8002
+      LLM_MODE: ${LLM_MODE:-mock}
+      LLM_MODEL: ${LLM_MODEL:-qwen/qwen-2.5-72b-instruct}
+    ports:
+      - "8003:8003"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentguard-net
 
   dashboard:
-    image: node:20-alpine
-    working_dir: /app/dashboard
-    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.dashboard
     ports:
-      - "5173:5173"
-    volumes:
-      - .:/app
+      - "5173:8080"
     depends_on:
-      - guard
+      guard:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentguard-net
 
+volumes:
+  pg_data:
+  redis_data:
+
+networks:
+  agentguard-net:
+    driver: bridge

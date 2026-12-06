@@ -6,6 +6,42 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Deque, Dict, List
 
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+
+PROM_REQUESTS_TOTAL = Counter(
+    "agentguard_requests_total",
+    "Total Guard inference requests",
+    ["tier", "provider", "cache_hit"],
+)
+PROM_REQUEST_LATENCY_SECONDS = Histogram(
+    "agentguard_request_latency_seconds",
+    "Guard authorization request latency in seconds",
+    ["tier"],
+)
+PROM_DECISIONS_TOTAL = Counter(
+    "agentguard_decisions_total",
+    "Total Guard policy decisions",
+    ["decision", "source"],
+)
+PROM_LLM_FALLBACK_TOTAL = Counter(
+    "agentguard_llm_fallback_total",
+    "Total LLM fallback / degraded events",
+    ["provider"],
+)
+PROM_TOKENS_TOTAL = Counter(
+    "agentguard_tokens_total",
+    "Total tokens processed by Guard advisory LLM",
+    ["direction"],
+)
+PROM_COST_USD_TOTAL = Counter(
+    "agentguard_cost_usd_total",
+    "Cumulative Guard advisory LLM spend in USD",
+)
+
+
+def render_prometheus_metrics() -> tuple[bytes, str]:
+    return generate_latest(), CONTENT_TYPE_LATEST
+
 
 @dataclass
 class RequestMetricSample:
@@ -30,7 +66,7 @@ def _percentile(sorted_vals: List[float], pct: float) -> float:
 class MetricsCollector:
     """
     Rolling telemetry collector for TTFT, total latency p50/p95/p99,
-    throughput, cache hit-rates, and provider/tier distribution.
+    throughput, cache hit-rates, and Prometheus metric export.
     """
 
     def __init__(self, maxlen: int = 1000):
@@ -47,6 +83,11 @@ class MetricsCollector:
         provider: str = "none",
         cache_hit: str = "miss",
         prefix_cache_ratio: float = 0.0,
+        decision: str = "",
+        decision_source: str = "",
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cost_usd: float = 0.0,
     ) -> None:
         with self._lock:
             self._samples.append(
@@ -61,6 +102,18 @@ class MetricsCollector:
                     prefix_cache_ratio=prefix_cache_ratio,
                 )
             )
+        PROM_REQUESTS_TOTAL.labels(tier=tier, provider=provider, cache_hit=cache_hit).inc()
+        PROM_REQUEST_LATENCY_SECONDS.labels(tier=tier).observe(max(0.0, total_latency_ms / 1000.0))
+        if decision:
+            PROM_DECISIONS_TOTAL.labels(decision=decision, source=decision_source or "unknown").inc()
+        if provider == "deterministic_safe_review":
+            PROM_LLM_FALLBACK_TOTAL.labels(provider=provider).inc()
+        if input_tokens > 0:
+            PROM_TOKENS_TOTAL.labels(direction="input").inc(input_tokens)
+        if output_tokens > 0:
+            PROM_TOKENS_TOTAL.labels(direction="output").inc(output_tokens)
+        if cost_usd > 0:
+            PROM_COST_USD_TOTAL.inc(cost_usd)
 
     def summary(self) -> Dict[str, Any]:
         with self._lock:
@@ -115,4 +168,3 @@ class MetricsCollector:
             },
             "tier_counts": tier_counts,
         }
-

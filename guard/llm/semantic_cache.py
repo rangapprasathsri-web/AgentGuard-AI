@@ -7,6 +7,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+from common.redis_client import RedisStateBackend
 
 
 PartitionKey = Tuple[str, str, str, str, str]  # (tenant_id, policy_version, tool_name, environment, data_class)
@@ -80,6 +81,7 @@ class SemanticCache:
         }
         self._lock = threading.Lock()
         self._partitions: Dict[PartitionKey, List[CacheEntry]] = {}
+        self._redis = RedisStateBackend(namespace="ag:semcache")
         self.exact_hits: int = 0
         self.semantic_hits: int = 0
         self.misses: int = 0

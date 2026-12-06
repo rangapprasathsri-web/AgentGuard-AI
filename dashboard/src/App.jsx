@@ -1,8 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import {
-  CheckCircle, XCircle, Clock, Database, Lock, RefreshCw,
-  FileText, AlertOctagon, Play, Power, Key, ShieldAlert, Layers
-} from 'lucide-react';
+import { RefreshCw, Play, Layers } from 'lucide-react';
 import { useAuth } from './context/AuthContext';
 import AuthPage from './pages/AuthPage';
 import ControlPlanePage from './pages/ControlPlanePage';
@@ -10,7 +7,12 @@ import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import ToastContainer from './components/ToastContainer';
 import GuidedDemoStrip from './components/GuidedDemoStrip';
-import { TenantKeysView, NewTenantModal, RevealedKeyModal } from './components/TenantModals';
+import { NewTenantModal, RevealedKeyModal } from './components/TenantModals';
+import ApprovalQueue from './components/control-plane/ApprovalQueue';
+import PolicyManager from './components/control-plane/PolicyManager';
+import TenantOverview from './components/control-plane/TenantOverview';
+import AuditTrail from './components/control-plane/AuditTrail';
+import { guardApiClient, demoApiClient } from './services/apiClient';
 
 const GUARD_API = 'http://localhost:8001';
 const DEMO_API = 'http://localhost:8004';
@@ -126,6 +128,11 @@ export default function App() {
       // backend offline
     }
   }, [getHeaders]);
+
+  useEffect(() => {
+    guardApiClient.setTokenProvider(user ? getIdToken : null);
+    guardApiClient.setDefaultHeaders({ 'X-Role': currentRole, 'X-Actor': currentActor });
+  }, [user, getIdToken, currentRole, currentActor]);
 
   useEffect(() => {
     if (user) {
@@ -537,160 +544,32 @@ export default function App() {
           )}
 
           {activeTab === 'approvals' && (
-            <div className="space-y-4">
-              <div
-                className="rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3"
-                style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-              >
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Clock className="w-4 h-4 text-[#8A4B00] dark:text-[#FBBF24]" />
-                  <span>Human-in-the-Loop Approval Queue ({pendingApprovals.length} Pending)</span>
-                </div>
-                <div className="flex items-center gap-2 text-xs">
-                  <input
-                    type="password"
-                    value={approverInput}
-                    onChange={(e) => setApproverInput(e.target.value)}
-                    placeholder="Approver Bearer Token"
-                    className="px-3 py-1.5 rounded-xl border text-xs"
-                    style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-strong)', color: 'var(--ink)' }}
-                  />
-                  <button
-                    onClick={() => {
-                      setApproverToken(approverInput);
-                      addToast('success', 'Approver Token Set', 'Ready to approve or reject pending actions.');
-                    }}
-                    className="px-3 py-1.5 rounded-full bg-[#6938EF] text-white font-semibold"
-                  >
-                    Set Token
-                  </button>
-                </div>
-              </div>
-
-              {approvals.length === 0 ? (
-                <div
-                  className="rounded-2xl border p-10 text-center text-xs"
-                  style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)', color: 'var(--muted)' }}
-                >
-                  Approval queue is empty. High-risk actions in the REVIEW band appear here.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {approvals.map((a) => (
-                    <div
-                      key={a.id}
-                      className="rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
-                      style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-                    >
-                      <div>
-                        <div className="font-mono font-semibold">{a.id} · {a.status}</div>
-                        <div className="mt-1" style={{ color: 'var(--muted)' }}>
-                          Agent: {a.agent_id} · Risk Score: {a.risk_score}
-                        </div>
-                      </div>
-                      {a.status === 'PENDING' && (
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => handleApprove(a.id)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#1E7B34] text-white font-semibold"
-                          >
-                            <CheckCircle className="w-3.5 h-3.5" /> Approve
-                          </button>
-                          {rejectingId === a.id ? (
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={rejectReason}
-                                onChange={(e) => setRejectReason(e.target.value)}
-                                placeholder="Reason"
-                                className="px-2.5 py-1 rounded-lg border text-xs"
-                                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-strong)' }}
-                              />
-                              <button
-                                onClick={() => handleReject(a.id)}
-                                className="px-3 py-1.5 rounded-full bg-[#C4001A] text-white font-semibold"
-                              >
-                                Confirm
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => setRejectingId(a.id)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#FFECEE] dark:bg-[#2E1416] text-[#C4001A] dark:text-[#FF6B6B] font-semibold"
-                            >
-                              <XCircle className="w-3.5 h-3.5" /> Reject
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <ApprovalQueue
+              approvals={approvals}
+              approverInput={approverInput}
+              setApproverInput={setApproverInput}
+              onSetToken={() => {
+                setApproverToken(approverInput);
+                addToast('success', 'Approver Token Set', 'Ready to approve or reject pending actions.');
+              }}
+              onApprove={handleApprove}
+              onReject={handleReject}
+              rejectingId={rejectingId}
+              setRejectingId={setRejectingId}
+              rejectReason={rejectReason}
+              setRejectReason={setRejectReason}
+            />
           )}
 
           {activeTab === 'audit' && (
-            <div className="space-y-4">
-              <div
-                className="rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
-                style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
-              >
-                <div className="flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[#6938EF] dark:text-[#7C5CF5]" />
-                  <span className="font-semibold text-sm">HMAC-SHA256 Audit Chain</span>
-                  <span className="font-mono" style={{ color: 'var(--muted)' }}>
-                    ({auditVerify.records_checked || 0} records)
-                  </span>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    onClick={triggerTamper}
-                    disabled={tampering}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#FFF6E8] dark:bg-[#2B2110] text-[#8A4B00] dark:text-[#FBBF24] font-semibold"
-                  >
-                    <AlertOctagon className="w-3.5 h-3.5" /> Simulate Tamper
-                  </button>
-                  <button
-                    onClick={triggerReset}
-                    disabled={resetting}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border font-semibold"
-                    style={{ borderColor: 'var(--border-strong)' }}
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" /> Reset Demo
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border overflow-hidden" style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead style={{ backgroundColor: 'var(--surface)', color: 'var(--muted)' }}>
-                      <tr>
-                        <th className="px-4 py-2.5 font-semibold">Event</th>
-                        <th className="px-4 py-2.5 font-semibold">Decision ID</th>
-                        <th className="px-4 py-2.5 font-semibold">HMAC Hash</th>
-                        <th className="px-4 py-2.5 font-semibold">Timestamp</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                      {auditEvents.map((ev, i) => (
-                        <tr key={ev.id || i}>
-                          <td className="px-4 py-2.5 font-mono font-medium">{ev.event_type}</td>
-                          <td className="px-4 py-2.5 font-mono">{ev.decision_id || '—'}</td>
-                          <td className="px-4 py-2.5 font-mono text-[11px] truncate max-w-[200px]" style={{ color: 'var(--muted)' }}>
-                            {ev.entry_hash || ev.hmac_sig || '—'}
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-[11px]" style={{ color: 'var(--muted)' }}>
-                            {ev.timestamp}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+            <AuditTrail
+              auditEvents={auditEvents}
+              auditVerify={auditVerify}
+              tampering={tampering}
+              resetting={resetting}
+              onTriggerTamper={triggerTamper}
+              onTriggerReset={triggerReset}
+            />
           )}
 
           {activeTab === 'scenarios' && (
@@ -722,59 +601,16 @@ export default function App() {
           )}
 
           {activeTab === 'registries' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
-              <div className="rounded-2xl border p-5 space-y-3" style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}>
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold flex items-center gap-2">
-                    <ShieldAlert className="w-4 h-4 text-[#6938EF] dark:text-[#7C5CF5]" /> Registered Agents
-                  </h3>
-                  <span className="font-mono text-[11px]" style={{ color: 'var(--muted)' }}>
-                    Policy: {policyVersion ? policyVersion.slice(0, 12) : '—'}
-                  </span>
-                </div>
-                <div className="space-y-2">
-                  {Object.entries(agents).map(([aid, info]) => (
-                    <div key={aid} className="flex items-center justify-between p-3 rounded-xl border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
-                      <div>
-                        <div className="font-mono font-semibold">{aid}</div>
-                        <div style={{ color: 'var(--muted)' }}>{info.department} · {info.status}</div>
-                      </div>
-                      <button
-                        onClick={() => toggleAgentStatus(aid, info.status)}
-                        className={`inline-flex items-center gap-1 px-3 py-1 rounded-full font-semibold ${
-                          info.status === 'ACTIVE'
-                            ? 'bg-[#FFECEE] dark:bg-[#2E1416] text-[#C4001A] dark:text-[#FF6B6B]'
-                            : 'bg-[#E9F7EE] dark:bg-[#10261A] text-[#1E7B34] dark:text-[#4ADE80]'
-                        }`}
-                      >
-                        <Power className="w-3 h-3" /> {info.status === 'ACTIVE' ? 'Kill' : 'Activate'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-2xl border p-5 space-y-3" style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}>
-                <h3 className="text-sm font-semibold flex items-center gap-2">
-                  <Database className="w-4 h-4 text-[#6938EF] dark:text-[#7C5CF5]" /> Protected Resources
-                </h3>
-                <div className="space-y-2">
-                  {Object.entries(resources).map(([rid, info]) => (
-                    <div key={rid} className="flex items-center justify-between p-3 rounded-xl border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
-                      <div>
-                        <div className="font-mono font-semibold">{rid}</div>
-                        <div style={{ color: 'var(--muted)' }}>{info.environment} · {info.data_class}</div>
-                      </div>
-                      <Lock className="w-3.5 h-3.5" style={{ color: 'var(--muted)' }} />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <PolicyManager
+              agents={agents}
+              resources={resources}
+              policyVersion={policyVersion}
+              onToggleAgentStatus={toggleAgentStatus}
+            />
           )}
 
           {activeTab === 'tenant_keys' && (
-            <TenantKeysView
+            <TenantOverview
               activeTenant={selectedTenant}
               activeTenantId={activeTenantId}
               onRotateKey={handleRotateKey}

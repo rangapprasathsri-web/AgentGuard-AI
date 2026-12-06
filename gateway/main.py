@@ -37,6 +37,24 @@ async def health_check():
     return {"status": "ok"}
 
 
+@app.get("/healthz")
+async def liveness_check():
+    return {"status": "alive"}
+
+
+@app.get("/readyz")
+async def readiness_check():
+    from common.db import check_db_readiness
+    from common.redis_client import check_redis_readiness
+    db_status = await check_db_readiness("tenants.db")
+    redis_status = await check_redis_readiness()
+    ready = bool(db_status.get("ok")) and bool(redis_status.get("ok"))
+    return {
+        "status": "ready" if ready else "degraded",
+        "checks": {"database": db_status, "redis": redis_status},
+    }
+
+
 @app.post("/gateway/execute")
 async def execute_action(
     request: Request,

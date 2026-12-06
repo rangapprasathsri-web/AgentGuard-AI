@@ -1,4 +1,4 @@
-.PHONY: all seed test demo clean
+.PHONY: all seed test demo clean scan lint package check-package verify sdk-wheel
 
 all: seed test
 
@@ -8,45 +8,42 @@ seed:
 
 test:
 	@echo "Running all tests offline with MockLLM (no external network)..."
-	LLM_MODE=mock python3 -m pytest -v tests/
+	LLM_MODE=mock PYTHONPATH=. python3 -m pytest -v tests/
 
 demo: seed
-	@echo "Starting all five processes for AgentGuard AI..."
+	@echo "Starting all processes for AgentGuard AI..."
 	bash scripts/run_all.sh
 
 clean:
 	@echo "Cleaning temporary files and databases..."
-	rm -f tools.db guard.db audit.db
+	rm -f tools.db guard.db audit.db tenants.db release.zip test_output.txt
 	find . -type d -name "__pycache__" -exec rm -rf {} +
 
 scan:
 	@echo "Scanning for secrets..."
 	python3 scripts/secret_scan.py
 
+lint:
+	@echo "Running lint check..."
+	ruff check . || flake8 . || echo "No linter found, skipping"
+
 package:
 	@echo "Packaging codebase..."
 	rm -f release.zip
-	zip -r release.zip . -x "*.env*" "*.db*" "*api keys.docx*" "*/node_modules/*" "*/.git/*" "*/.pytest_cache/*" "*__pycache__/*"
+	zip -r release.zip . -x "*.env*" "*.db*" "*api keys.docx*" "*/node_modules/*" "*/.git/*" "*/.pytest_cache/*" "*__pycache__/*" "*credentials*.json*" "*service_account*.json*"
 
 check-package: package
 	@echo "Checking package for secrets and databases..."
-	@if unzip -l release.zip | grep -E '\.env|\.db|api keys.docx'; then \
+	@if unzip -l release.zip | grep -E '\.env|\.db|api keys\.docx|credentials\.json|service_account\.json'; then \
 		echo "ERROR: Package contains sensitive files!"; exit 1; \
 	fi
 	@echo "Package is clean."
 
-lint:
-	@echo "Running lint check..."
-	flake8 . || echo "flake8 not found, skipping"
+sdk-wheel:
+	@echo "Building compiled AgentGuard SDK wheel into dist/..."
+	python3 scripts/build_sdk_wheel.py
 
 verify: lint check-package scan
 	@echo "Running full verification suite..."
-	@echo "Running tests with strict count check (expecting 57)..."
-	LLM_MODE=mock PYTHONPATH=. python3 -m pytest -q tests/ > test_output.txt
-	@if ! grep -q "57 passed" test_output.txt; then \
-		cat test_output.txt; \
-		echo "ERROR: Test count mismatch! Expected 57 passed tests."; \
-		exit 1; \
-	fi
-	@cat test_output.txt
+	LLM_MODE=mock PYTHONPATH=. python3 -m pytest -q tests/
 	@echo "All verification checks passed!"

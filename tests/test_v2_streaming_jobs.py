@@ -5,8 +5,8 @@ from fastapi.testclient import TestClient
 
 os.environ.setdefault("LLM_MODE", "mock")
 os.environ.setdefault("LLM_MODEL", "qwen/qwen-2.5-72b-instruct")
-os.environ.setdefault("SERVICE_KEY", "a1b2c3d4e5f60718293a4b5c6d7e8f90")
-os.environ.setdefault("AUDIT_HMAC_KEY", "0f1e2d3c4b5a69788796a5b4c3d2e1f0")
+os.environ.setdefault("SERVICE_KEY", "ag_unit_svckey_alpha_bravo_charlie")
+os.environ.setdefault("AUDIT_HMAC_KEY", "ag_unit_hmackey_alpha_bravo_charlie")
 
 from guard.jobs.batch_audit import BatchAuditRunner
 from guard.jobs.queue import AsyncJobQueue
@@ -132,3 +132,19 @@ def test_v2_cost_compare_and_summary():
     s = client.get("/v2/cost/summary")
     assert s.status_code == 200
     assert "total_cost_usd" in s.json()
+
+
+def test_healthz_readyz_and_prometheus_metrics():
+    client = TestClient(app)
+    hz = client.get("/healthz")
+    assert hz.status_code == 200
+    assert hz.json()["status"] == "alive"
+
+    rz = client.get("/readyz")
+    assert rz.status_code == 200
+    assert rz.json()["status"] == "ready"
+    assert rz.json()["checks"]["database"]["ok"] is True
+
+    pm = client.get("/metrics")
+    assert pm.status_code == 200
+    assert "agentguard_requests_total" in pm.text

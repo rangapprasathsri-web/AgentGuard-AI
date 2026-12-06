@@ -8,6 +8,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
+sdk/agentguard_client/*.c
 .Python
 env/
 build/

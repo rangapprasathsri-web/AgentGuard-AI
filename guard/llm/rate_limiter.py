@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 import yaml
+from common.redis_client import RedisStateBackend
 
 
 @dataclass
@@ -46,6 +47,7 @@ class ProviderRateLimiter:
     def __init__(self, config_path: str = "policies/routing.yaml"):
         self.config_path = config_path
         self._lock = threading.Lock()
+        self._redis = RedisStateBackend(namespace="ag:ratelimit")
         self._buckets: Dict[Tuple[str, str], Tuple[TokenBucket, TokenBucket]] = {}
         self._tenant_buckets: Dict[str, Tuple[TokenBucket, TokenBucket]] = {}
         self._provider_keys: Dict[str, List[str]] = {}
